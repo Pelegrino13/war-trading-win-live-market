@@ -8,7 +8,7 @@ st.set_page_config(page_title='WAR TRADING | WIN',layout='wide')
 TZ='America/Sao_Paulo'
 ASSETS=[('DI1FUT',20,True,''),('WDOFUT',18,True,''),('VXBR',15,True,''),('S&P 500 FUT',13,False,'ES=F'),('ITUB4',10,False,'ITUB4.SA'),('PETR4',9,False,'PETR4.SA'),('VALE3',8,False,'VALE3.SA'),('VIX',7,True,'^VIX')]
 st.markdown('''<style>.stApp{background:#0b1220;color:#e8efff} .stApp h1,.stApp h2,.stApp h3{color:#e8efff} .stApp [data-testid="stCaptionContainer"]{color:#aabbd0} .wtgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.wtcard{background:#152238;border:1px solid #263b56;border-radius:12px;padding:12px;color:#e8efff}.wtcard b{font-size:28px;display:block}.wtrow{background:#152238;border-radius:8px;padding:11px;margin:6px 0;color:#e8efff;display:grid;grid-template-columns:1fr 1fr;gap:5px}.wtmuted{color:#aabbd0;font-size:12px}.wtbrand{color:#79b2ff;font-weight:800;font-size:28px;letter-spacing:2px}</style><div class="wtbrand">WAR TRADING</div>''',unsafe_allow_html=True)
-st.subheader('WIN — LIVE MARKET 1.1')
+st.subheader('WIN — LIVE MARKET 1.2')
 with st.sidebar:
     symbols={a:st.text_input(a,s,key=a) for a,w,inv,s in ASSETS}
     max_age=st.number_input('Idade máxima (min)',1,120,30)
@@ -23,6 +23,31 @@ def yahoo(symbol):
         if prior.empty or prior.iloc[-1]==0:return None
         return float((last.iloc[-1]/prior.iloc[-1]-1)*100),stamp,'Yahoo Finance'
     except Exception:return None
+PROXIES={'DI1FUT':('IRFM11.SA',False),'WDOFUT':('BRL=X',True),'VXBR':('EWZ',False)}
+@st.cache_data(ttl=55,show_spinner=False)
+def wdo():
+    try:
+        r=requests.get('https://mesadodolar.com.br/api/v1/futuro',params={'contrato':'WDO'},timeout=8);r.raise_for_status()
+        data=r.json()['dados']; contracts=[x for x in data['vencimentos'] if x['simbolo'].startswith('WDO') and float(x.get('contratos_hoje') or 0)>0 and not x.get('ultimo_negocio_antigo',False)]
+        x=max(contracts,key=lambda x:float(x['contratos_hoje']))
+        return ((float(x['ultimo'])/float(x['ajuste_anterior'])-1)*100,pd.Timestamp(x['ultimo_negocio_em']),'Mesa do Dólar · '+x['simbolo']+' · vs ajuste · atraso 15 min')
+    except Exception:return None
+
+def valid(q,now):
+    try:
+        p,t,_=q;t=pd.Timestamp(t)
+        return t.tzinfo is not None and math.isfinite(p) and (now-t).total_seconds()>=-60
+    except Exception:return False
+
+def choose(originals,proxy,inv,proxy_inv,now,max_age):
+    originals=[q for q in originals if valid(q,now)]
+    for q in originals:
+        if (now-pd.Timestamp(q[1])).total_seconds()/60<=max_age:return q,inv,False
+    if valid(proxy,now) and (now-pd.Timestamp(proxy[1])).total_seconds()/60<=max_age:return proxy,proxy_inv,True
+    # Historical reference only; preserve original preference.
+    if originals:return max(originals,key=lambda q:pd.Timestamp(q[1])),inv,False
+    return (proxy,proxy_inv,True) if valid(proxy,now) else (None,inv,False)
+
 @st.cache_data(ttl=55,show_spinner=False)
 def feed(url,token):
     if not url.startswith('https://'):return {}
@@ -44,13 +69,22 @@ def gauge(score,label):
 @st.fragment(run_every='60s')
 def dashboard():
     external=feed(secret('QUOTE_FEED_URL'),secret('QUOTE_FEED_TOKEN'))
-    with ThreadPoolExecutor(max_workers=8) as pool:quotes=list(pool.map(yahoo,[symbols[a] for a,*_ in ASSETS]))
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        wdo_future=pool.submit(wdo)
+        jobs={s:pool.submit(yahoo,s) for s in set(symbols.values())|{x[0] for x in PROXIES.values()} if s}
+        quotes={s:f.result() for s,f in jobs.items()}; wdo_quote=wdo_future.result()
     now=pd.Timestamp.now(tz=TZ); buy=sell=flat=coverage=0; rows=[]
-    for (a,w,inv,_),q in zip(ASSETS,quotes):
+    for a,w,inv,_ in ASSETS:
+        originals=[]
         if a in external:
             try:
-                x=external[a];q=(float(x['change_pct']),pd.Timestamp(x['timestamp']),'Feed autorizado')
+                x=external[a];originals.append((float(x['change_pct']),pd.Timestamp(x['timestamp']),'Feed autorizado'))
             except Exception:pass
+        if a=='WDOFUT':originals.append(wdo_quote)
+        originals.append(quotes.get(symbols[a]))
+        ps,pi=PROXIES.get(a,('',inv))
+        q,inv,is_proxy=choose(originals,quotes.get(ps),inv,pi,now,max_age)
+        if q is not None and is_proxy:q=(q[0],q[1],q[2]+' · PROXY '+ps)
         pct=None;stamp='—';source='—';status='INDISPONÍVEL';impact='—'
         if q is not None:
             try:
@@ -76,5 +110,6 @@ def dashboard():
     for a,w,p,t,src,status,impact in rows:
         color={'COMPRA':'#42df9b','VENDA':'#ff707b','LATERAL':'#e7c45c'}.get(impact,'#aabbd0');v='—' if p is None else f'{p:+.2f}%';vc='#42df9b' if p and p>0 else '#ff707b' if p and p<0 else '#e8efff'
         st.markdown(f'<div class="wtrow"><b>{a} · {w}%</b><b style="text-align:right;color:{vc}">{v}</b><span class="wtmuted">{html.escape(t)} BRT · {html.escape(src)}</span><span style="text-align:right;color:{color}">{impact if status=="RECENTE" else "Histórico: "+impact if p is not None else "—"}</span><span class="wtmuted" style="grid-column:1/-1">{status}</span></div>',unsafe_allow_html=True)
-    st.caption('Pesos heurísticos. Variação frente ao fechamento anterior. Não é probabilidade de acerto. Atualização enquanto a sessão está ativa.')
+    st.markdown('Fonte WDO: [Mesa do Dólar](https://mesadodolar.com.br). Proxies não equivalem aos originais; EWZ mede sentimento, não volatilidade. DI e VXBR originais exigem feed autorizado ou ticker confirmado.')
+    st.caption('Pesos heurísticos. Variação frente ao fechamento anterior (WDO Mesa: ajuste anterior). Não é probabilidade de acerto. Atualização enquanto a sessão está ativa.')
 dashboard()
