@@ -1,0 +1,6 @@
+# WAR TRADING WIN LIVE MARKET 1.0
+Suba app.py e requirements.txt em um novo repositório GitHub. No share.streamlit.io, crie um app apontando para app.py na branch main.
+
+Local: pip install -r requirements.txt; streamlit run app.py.
+
+Cinco símbolos Yahoo pré-configurados. DI1FUT, WDOFUT e VXBR exigem símbolos válidos ou feed próprio licenciado; não há garantia de disponibilidade no Yahoo. Não usamos BRL spot como substituto do WDO. O DI deve representar um contrato/vencimento definido. O feed HTTPS opcional deve retornar JSON no formato {"DI1FUT":{"change_pct":-0.2,"timestamp":"2026-11-27T15:00:00-03:00"}} (exemplo fictício). O percentual deve ser frente ao fechamento anterior; timestamp da cotação, não da consulta. O feed tem precedência por ativo. Configure o endereço na barra lateral. O aplicativo não fornece esse feed nem credenciais. Os cinco símbolos restantes também dependem da disponibilidade do provedor. Atualização de consulta a cada 60 segundos enquanto a sessão estiver aberta; isso não garante dados em tempo real. Por padrão, cotações com mais de 30 minutos são excluídas. Sem os três ativos brasileiros, cobertura máxima de 47%, insuficiente para sinal. Pesos fixos; sem redistribuição de ausentes. Faixa neutra padrão zero. Não há execução de ordens.
